@@ -16,9 +16,10 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
 import httpx
+from pydantic import SecretStr
 
 from guidellm.backends.backend import Backend
-from guidellm.backends.openai.common import FALLBACK_TIMEOUT
+from guidellm.backends.openai.common import FALLBACK_TIMEOUT, read_api_key_file
 from guidellm.backends.openai.request_handlers import (
     OpenAIRequestHandler,
     OpenAIRequestHandlerFactory,
@@ -72,6 +73,13 @@ class OpenAIHTTPBackend(Backend):
         Initialize OpenAI HTTP backend with server configuration.
         """
         super().__init__(arguments)
+        # Resolved once here so the token lives only in this SecretStr, never in
+        # the serializable backend arguments.
+        self._api_key: SecretStr | None = (
+            read_api_key_file(arguments.api_key_file)
+            if arguments.api_key_file is not None
+            else arguments.api_key
+        )
 
         # Runtime state
         self._in_process = False
@@ -256,6 +264,7 @@ class OpenAIHTTPBackend(Backend):
             max_tokens=self._args.max_tokens,
             server_history=self._args.server_history,
             multiturn_reasoning=self._args.multiturn_reasoning,
+            continuous_usage_stats=self._args.continuous_usage_stats,
         )
 
         request_url = f"{self._args.target}/{request_path}"
@@ -447,9 +456,9 @@ class OpenAIHTTPBackend(Backend):
         """
         headers: dict[str, str] = {}
 
-        # Add bearer token if api_key is set
-        if self._args.api_key:
-            token = self._args.api_key.get_secret_value()
+        # Add bearer token if an API key is configured
+        if self._api_key:
+            token = self._api_key.get_secret_value()
             headers["Authorization"] = f"Bearer {token}"
 
         # Merge with existing headers (user headers take precedence)

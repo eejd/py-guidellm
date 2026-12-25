@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import stat
+from pathlib import Path
 from typing import Any
 
 from pydantic import SecretStr
@@ -12,11 +15,20 @@ __all__ = [
     "FALLBACK_TIMEOUT",
     "build_headers",
     "format_ws_error",
+    "read_api_key_file",
     "resolve_validate_kwargs",
 ]
 
 # NOTE: This value is taken from httpx's default
 FALLBACK_TIMEOUT = 5.0
+
+
+API_KEY_FILE_MAX_BYTES = 4096
+_API_KEY_FILE_ERROR = (
+    "api_key_file must be an owner-only regular file, not a symlink, "
+    "containing a single non-empty token of at most "
+    f"{API_KEY_FILE_MAX_BYTES} bytes"
+)
 
 
 def build_headers(
@@ -41,6 +53,48 @@ def build_headers(
     if existing_headers:
         headers = {**headers, **existing_headers}
     return headers or None
+
+
+def read_api_key_file(path: Path) -> SecretStr:
+    """
+    Read a bearer token from an owner-only regular file.
+
+    The path must not be a symlink, and the opened file must be the same regular
+    file that was inspected, owned by the effective user, and free of group and
+    other permission bits. Error messages never include file contents.
+
+    :param path: Path to the token file
+    :return: The token, stripped of surrounding whitespace
+    :raises ValueError: If the file is unsafe, unreadable, too large, or does
+        not hold a single printable token
+    """
+    try:
+        before = os.lstat(path)
+        if not stat.S_ISREG(before.st_mode):
+            raise ValueError(_API_KEY_FILE_ERROR)
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, "rb") as handle:
+            after = os.fstat(handle.fileno())
+            if (
+                not stat.S_ISREG(after.st_mode)
+                or (after.st_dev, after.st_ino) != (before.st_dev, before.st_ino)
+                or after.st_mode & 0o077
+                or (hasattr(os, "geteuid") and after.st_uid != os.geteuid())
+            ):
+                raise ValueError(_API_KEY_FILE_ERROR)
+            data = handle.read(API_KEY_FILE_MAX_BYTES + 1)
+    except OSError:
+        raise ValueError(_API_KEY_FILE_ERROR) from None
+
+    if len(data) > API_KEY_FILE_MAX_BYTES:
+        raise ValueError(_API_KEY_FILE_ERROR)
+    try:
+        token = data.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        raise ValueError(_API_KEY_FILE_ERROR) from None
+    if not token or any(c.isspace() or not c.isprintable() for c in token):
+        raise ValueError(_API_KEY_FILE_ERROR)
+    return SecretStr(token)
 
 
 def resolve_validate_kwargs(
