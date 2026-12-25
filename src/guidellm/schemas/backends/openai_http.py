@@ -4,6 +4,7 @@ OpenAI HTTP backend Args schema.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Literal
 
 from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
@@ -62,6 +63,14 @@ class OpenAIHTTPBackendArgs(BackendArgs):
         description="HTTP Bearer token API key for authentication to server",
         examples=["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"],
     )
+    api_key_file: Path | None = Field(
+        default=None,
+        description=(
+            "Path to an owner-only regular file containing the HTTP Bearer token. "
+            "Read once when the backend is created. Mutually exclusive with "
+            "api_key; the path is recorded in configuration, the token is not."
+        ),
+    )
     api_routes: dict[str, str] = Field(
         default_factory=dict,
         validate_default=True,
@@ -108,6 +117,14 @@ class OpenAIHTTPBackendArgs(BackendArgs):
     stream: bool = Field(
         default=True,
         description="Use streaming responses for generation requests when supported.",
+    )
+    continuous_usage_stats: bool = Field(
+        default=True,
+        description=(
+            "Request continuous usage statistics in chat completion stream chunks "
+            "(stream_options.continuous_usage_stats). include_usage is always "
+            "requested for chat streams."
+        ),
     )
     extras: GenerationRequestArguments | None = Field(
         default=None,
@@ -180,4 +197,11 @@ class OpenAIHTTPBackendArgs(BackendArgs):
                 "request format. Current request_format: "
                 f"'{self.request_format}'"
             )
+        return self
+
+    @model_validator(mode="after")
+    def validate_api_key_source(self):
+        """Reject configuring both an inline API key and an API key file."""
+        if self.api_key is not None and self.api_key_file is not None:
+            raise ValueError("api_key and api_key_file are mutually exclusive")
         return self

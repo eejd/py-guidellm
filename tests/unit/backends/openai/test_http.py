@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import nullcontext
+from pathlib import Path
 from typing import Literal
 from unittest.mock import MagicMock, Mock, patch
 
@@ -17,6 +18,7 @@ from pydantic import ValidationError
 from pytest_httpx import HTTPXMock, IteratorStream
 
 from guidellm.backends.backend import Backend
+from guidellm.backends.openai.common import API_KEY_FILE_MAX_BYTES
 from guidellm.backends.openai.http import OpenAIHTTPBackend
 from guidellm.backends.openai.request_handlers import (
     OpenAIRequestHandler,
@@ -1242,3 +1244,166 @@ async def test_trace_request_start_records_first_request_headers(protocol: str):
 
         await trace(event, {"request": post})
         assert request_info.timings.request_start == 2.0
+
+
+_TOKEN = "tok-secret-7f3a9c"
+
+
+def _write_key_file(path: Path, content: str = _TOKEN, mode: int = 0o600) -> Path:
+    path.write_text(content)
+    path.chmod(mode)
+    return path
+
+
+def _bad_key_path(kind: str, tmp_path: Path) -> Path:
+    if kind == "missing":
+        return tmp_path / "absent"
+    if kind == "directory":
+        return tmp_path
+    if kind == "symlink":
+        link = tmp_path / "link"
+        link.symlink_to(_write_key_file(tmp_path / "real"))
+        return link
+    if kind in {"group-readable", "world-readable"}:
+        mode = 0o640 if kind == "group-readable" else 0o604
+        return _write_key_file(tmp_path / "key", mode=mode)
+    if kind == "oversize":
+        return _write_key_file(
+            tmp_path / "key", content=_TOKEN + "a" * API_KEY_FILE_MAX_BYTES
+        )
+    return _write_key_file(tmp_path / "key", content=" \n")
+
+
+class TestApiKeyFile:
+    """Tests for api_key_file validation, loading, and secret handling.
+
+    ### WRITTEN BY AI ###
+    """
+
+    def test_api_key_and_api_key_file_are_mutually_exclusive(self, tmp_path: Path):
+        """Reject configuring both an inline key and a key file.
+
+        ### WRITTEN BY AI ###
+        """
+        key_file = _write_key_file(tmp_path / "key")
+
+        with pytest.raises(ValidationError, match="mutually exclusive"):
+            OpenAIHTTPBackendArgs(
+                target="http://test", api_key=_TOKEN, api_key_file=key_file
+            )
+
+    @pytest.mark.sanity
+    @pytest.mark.asyncio
+    @async_timeout(10.0)
+    async def test_api_key_file_sends_bearer_header(
+        self, httpx_mock: HTTPXMock, tmp_path: Path
+    ):
+        """Send the token read from the file, with surrounding whitespace removed.
+
+        ### WRITTEN BY AI ###
+        """
+        key_file = _write_key_file(tmp_path / "key", content=_TOKEN + "\n")
+        httpx_mock.add_response(url="http://test/v1/models", json={"data": []})
+        backend = _make_backend(target="http://test", api_key_file=key_file)
+        await backend.process_startup()
+        try:
+            await backend.available_models()
+        finally:
+            await backend.process_shutdown()
+
+        sent = httpx_mock.get_requests()[-1]
+        assert sent.headers["Authorization"] == f"Bearer {_TOKEN}"
+
+    @pytest.mark.sanity
+    def test_api_key_file_token_absent_from_backend_info(self, tmp_path: Path):
+        """Record the key file path in backend info, never the token.
+
+        ### WRITTEN BY AI ###
+        """
+        key_file = _write_key_file(tmp_path / "key")
+        backend = _make_backend(target="http://test", api_key_file=key_file)
+
+        info = backend.info
+
+        assert info["api_key_file"] == str(key_file)
+        assert _TOKEN not in json.dumps(info, default=str)
+
+    @pytest.mark.regression
+    @pytest.mark.parametrize(
+        "kind",
+        [
+            "missing",
+            "directory",
+            "symlink",
+            "group-readable",
+            "world-readable",
+            "oversize",
+            "blank",
+        ],
+    )
+    def test_unsafe_api_key_file_is_refused_without_leaking_token(
+        self, tmp_path: Path, kind: str
+    ):
+        """Refuse unsafe key files with an error that omits file contents.
+
+        ### WRITTEN BY AI ###
+        """
+        key_file = _bad_key_path(kind, tmp_path)
+
+        with pytest.raises(ValueError) as excinfo:
+            _make_backend(target="http://test", api_key_file=key_file)
+
+        assert _TOKEN not in str(excinfo.value)
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
+@async_timeout(10.0)
+@pytest.mark.parametrize(
+    ("flag", "expected_stream_options"),
+    [
+        (True, {"include_usage": True, "continuous_usage_stats": True}),
+        (False, {"include_usage": True}),
+    ],
+)
+async def test_chat_stream_request_stream_options(
+    httpx_mock: HTTPXMock, flag: bool, expected_stream_options: dict
+):
+    """Send only the stream_options the backend flag allows on the wire.
+
+    ### WRITTEN BY AI ###
+    """
+    httpx_mock.add_response(
+        url="http://test/v1/chat/completions",
+        stream=IteratorStream(
+            [
+                b'data: {"choices": [{"delta": {"content": "Hi"}}]}\n\n',
+                b"data: [DONE]\n\n",
+            ]
+        ),
+    )
+    backend = _make_backend(
+        target="http://test",
+        model="test-model",
+        stream=True,
+        validate_backend=False,
+        request_format="/v1/chat/completions",
+        continuous_usage_stats=flag,
+    )
+    await backend.process_startup()
+    request = GenerationRequest(columns={"text_column": ["test"]})
+    request_info = RequestInfo(
+        request_id="test-id",
+        status="pending",
+        scheduler_node_id=1,
+        scheduler_process_id=1,
+        scheduler_start_time=123.0,
+    )
+    try:
+        async for _response, _info in backend.resolve(request, request_info):
+            pass
+    finally:
+        await backend.process_shutdown()
+
+    sent = json.loads(httpx_mock.get_requests()[-1].content)
+    assert sent["stream_options"] == expected_stream_options

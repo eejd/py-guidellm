@@ -1002,6 +1002,18 @@ class TestChatCompletionsRequestHandler:
         assert result.body["stream_options"]["continuous_usage_stats"] is True
 
     @pytest.mark.sanity
+    def test_format_streaming_without_continuous_usage_stats(self, valid_instances):
+        """Test format omits continuous usage stats when the flag is disabled.
+
+        ### WRITTEN BY AI ###
+        """
+        data = GenerationRequest(columns={"text_column": ["test"]})
+
+        result = valid_instances.format(data, stream=True, continuous_usage_stats=False)
+
+        assert result.body["stream_options"] == {"include_usage": True}
+
+    @pytest.mark.sanity
     def test_format_output_tokens(self, valid_instances):
         """Test format method with max_completion_tokens.
 

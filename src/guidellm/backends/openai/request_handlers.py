@@ -1171,10 +1171,9 @@ class ChatCompletionsRequestHandler(TextCompletionsRequestHandler):
         if kwargs.get("stream"):
             arguments.stream = True
             arguments.body["stream"] = True
-            arguments.body["stream_options"] = {
-                "include_usage": True,
-                "continuous_usage_stats": True,
-            }
+            arguments.body["stream_options"] = {"include_usage": True}
+            if kwargs.get("continuous_usage_stats", True):
+                arguments.body["stream_options"]["continuous_usage_stats"] = True
 
         # Handle output tokens
         if data.output_metrics.text_tokens:
